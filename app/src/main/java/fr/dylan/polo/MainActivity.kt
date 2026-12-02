@@ -87,6 +87,20 @@ class MainActivity : Activity() {
             }
         }
 
+        // Internet sans partage de connexion : tout passe par le relais local, qui utilise
+        // l'Internet de l'autoradio s'il en a, sinon celui du téléphone par le Bluetooth.
+        NetRelay.start(this)
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) {
+            try {
+                androidx.webkit.ProxyController.getInstance().setProxyOverride(
+                    androidx.webkit.ProxyConfig.Builder()
+                        .addProxyRule("127.0.0.1:${NetRelay.PORT}")
+                        .addBypassRule("127.0.0.1").addBypassRule("localhost")
+                        .build(),
+                    { it.run() }, {})
+            } catch (e: Exception) {}
+        }
+
         bridge = NativeBridge(this, webView)
         webView.addJavascriptInterface(bridge, "PoloNative")
         startSpotifyCallbackServer()

@@ -29,6 +29,30 @@ object MediaHub {
     private var lastArtKey: String? = null
     private var lastArt: String? = null
 
+    /** Musique du téléphone, reçue par Polo Compagnon (null si pas de liaison). */
+    @Volatile private var phone: JSONObject? = null
+    @Volatile private var phoneAt = 0L
+
+    fun setPhone(j: JSONObject?) {
+        phone = j
+        phoneAt = SystemClock.elapsedRealtime()
+        main.post { push() }
+    }
+
+    /**
+     * Qui piloter ? Le téléphone, comme Android Auto, sauf si une appli de musique de l'autoradio
+     * est en train de jouer. La « musique Bluetooth » de l'autoradio est remplacée par le téléphone,
+     * qui donne la pochette et permet la recherche.
+     */
+    private fun usePhone(): Boolean {
+        val p = phone ?: return false
+        if (!p.optBoolean("active") || !CompanionLink.isUp()) return false
+        val c = controller ?: return true
+        if (c.packageName.contains("bluetooth", true)) return true
+        val localPlaying = c.playbackState?.state == PlaybackState.STATE_PLAYING
+        return !localPlaying && p.optBoolean("playing")
+    }
+
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list -> pick(list) }
 
     private val callback = object : MediaController.Callback() {
@@ -82,6 +106,11 @@ object MediaHub {
     }
 
     fun stateJson(): String {
+        if (usePhone()) {
+            val o = JSONObject(phone.toString())
+            if (o.optBoolean("playing")) o.put("position", o.optLong("position") + (SystemClock.elapsedRealtime() - phoneAt))
+            return o.put("access", true).put("phone", true).toString()
+        }
         val o = JSONObject()
         val ctx = appCtx
         o.put("access", ctx != null && hasAccess(ctx))
@@ -140,13 +169,19 @@ object MediaHub {
         sink?.invoke(stateJson())
     }
 
-    fun isPlaying(): Boolean = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
+    fun isPlaying(): Boolean = if (usePhone()) phone?.optBoolean("playing") == true else controller?.playbackState?.state == PlaybackState.STATE_PLAYING
 
     /**
      * Lance une recherche dans une appli de musique déjà ouverte (en arrière-plan), sans l'afficher :
      * même mécanisme qu'Android Auto / l'Assistant. Renvoie le paquet utilisé, ou null si aucune session.
      */
     fun playFromSearch(ctx: Context, query: String, pkgs: List<String>): String? {
+        // téléphone relié : la musique se lance sur le téléphone, comme avec Android Auto
+        if (CompanionLink.mediaCmd("search", JSONObject().put("query", query).put("pkgs", org.json.JSONArray(pkgs)))) return "phone"
+        return localSearch(ctx, query, pkgs)
+    }
+
+    private fun localSearch(ctx: Context, query: String, pkgs: List<String>): String? {
         val c = ctx.applicationContext
         if (!hasAccess(c)) return null
         return try {
@@ -161,11 +196,13 @@ object MediaHub {
         } catch (e: Exception) { null }
     }
 
-    fun play() = main.post { controller?.transportControls?.play() }
-    fun pause() = main.post { controller?.transportControls?.pause() }
-    fun next() = main.post { controller?.transportControls?.skipToNext() }
-    fun previous() = main.post { controller?.transportControls?.skipToPrevious() }
-    fun seek(ms: Long) = main.post { controller?.transportControls?.seekTo(ms) }
+    // sans musique sur l'autoradio, « lecture » relance la musique du téléphone (Spotify…)
+    private fun toPhone() = usePhone() || (controller == null && CompanionLink.isUp())
+    fun play() { if (toPhone()) CompanionLink.mediaCmd("play") else main.post { controller?.transportControls?.play() } }
+    fun pause() { if (toPhone()) CompanionLink.mediaCmd("pause") else main.post { controller?.transportControls?.pause() } }
+    fun next() { if (toPhone()) CompanionLink.mediaCmd("next") else main.post { controller?.transportControls?.skipToNext() } }
+    fun previous() { if (toPhone()) CompanionLink.mediaCmd("previous") else main.post { controller?.transportControls?.skipToPrevious() } }
+    fun seek(ms: Long) { if (toPhone()) CompanionLink.mediaCmd("seek", JSONObject().put("ms", ms)) else main.post { controller?.transportControls?.seekTo(ms) } }
 
     fun release() {
         try {

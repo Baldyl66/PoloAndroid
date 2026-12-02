@@ -92,6 +92,15 @@ object CompanionLink {
     fun sendSms(name: String, text: String): String =
         if (send(JSONObject().put("t", "sms").put("name", name).put("text", text))) "ok" else "offline"
 
+    /** Vrai si le téléphone est relié (Wi-Fi ou Bluetooth). */
+    fun isUp(): Boolean = out != null && (state == "wifi" || state == "bt")
+
+    /** Message du relais Internet ou de la musique vers le téléphone. */
+    fun relay(msg: JSONObject): Boolean = isUp() && send(msg)
+
+    /** Commande la musique du téléphone (play, pause, next, previous, seek, search). */
+    fun mediaCmd(cmd: String, extra: JSONObject = JSONObject()): Boolean = relay(extra.put("t", "mediacmd").put("cmd", cmd))
+
     // ===================== connexion =====================
 
     private fun loop() {
@@ -205,6 +214,8 @@ object CompanionLink {
                         info = (m.optJSONObject("info") ?: JSONObject()).toString()
                         emit?.invoke("phoneinfo", info)
                     }
+                    "opened", "data", "close" -> NetRelay.onPhone(m)
+                    "media" -> MediaHub.setPhone(m.optJSONObject("media"))
                     "result" -> emitNotif(JSONObject().put("type", "result").put("ok", m.optBoolean("ok")))
                 }
             }
@@ -212,6 +223,8 @@ object CompanionLink {
         }
         pinger.interrupt()
         closeSocket()
+        NetRelay.closeAll()
+        MediaHub.setPhone(null)
         if (welcomed) {
             synchronized(items) { items.clear() }
             emitNotif(JSONObject().put("type", "all"))

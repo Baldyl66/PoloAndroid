@@ -281,6 +281,10 @@ class NativeBridge(private val act: MainActivity, private val web: WebView) {
         }
     }
 
+    /** Téléphone relié par Polo Compagnon : la musique se joue sur le téléphone, comme Android Auto. */
+    @JavascriptInterface fun phoneLinked(): Boolean = CompanionLink.isUp()
+    /** Relance la dernière appli de musique du téléphone (Spotify…) en arrière-plan. */
+    @JavascriptInterface fun phoneWake(): Boolean = CompanionLink.mediaCmd("play")
     @JavascriptInterface fun play() { MediaHub.play() }
     @JavascriptInterface fun pause() { MediaHub.pause() }
     @JavascriptInterface fun next() { MediaHub.next() }

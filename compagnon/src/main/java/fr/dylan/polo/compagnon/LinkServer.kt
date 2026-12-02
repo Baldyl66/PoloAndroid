@@ -82,6 +82,7 @@ object LinkServer {
         NotifStore.addListener(forward)
         if (tcp == null) Thread({ runTcp() }, "polo-wifi").start()
         startBluetooth(ctx)
+        PhoneMedia.start(ctx) { j -> val m = JSONObject().put("t", "media").put("media", j); sessions.forEach { it.send(m) } }
         if (infoTimer == null) infoTimer = Executors.newSingleThreadScheduledExecutor().also {
             it.scheduleWithFixedDelay({ try { sendInfo() } catch (e: Exception) {} }, 10, 10, java.util.concurrent.TimeUnit.MINUTES)
         }
@@ -91,6 +92,7 @@ object LinkServer {
     fun stop() {
         infoTimer?.shutdownNow(); infoTimer = null
         NotifStore.removeListener(forward)
+        PhoneMedia.stop()
         quietly(tcp); tcp = null
         quietly(bt); bt = null
         sessions.forEach { it.close() }
@@ -135,6 +137,7 @@ object LinkServer {
     private class Session(val via: String, val input: InputStream, val output: OutputStream, val sock: Closeable) {
         private val writer = Executors.newSingleThreadExecutor()
         @Volatile private var ready = false
+        private val tunnels = Tunnels { m -> sendNow(m) }
 
         fun start() = Thread({ run() }, "polo-$via").start()
 
@@ -147,15 +150,25 @@ object LinkServer {
             try {
                 writer.execute {
                     try {
-                        output.write((msg.toString() + "\n").toByteArray(Charsets.UTF_8)); output.flush()
+                        synchronized(output) { output.write((msg.toString() + "\n").toByteArray(Charsets.UTF_8)); output.flush() }
                     } catch (e: Exception) { close() }
                 }
             } catch (e: Exception) {
             }
         }
 
+        /** Envoi immédiat (bloquant) : sert au relais Internet, pour ne pas remplir la mémoire. */
+        fun sendNow(msg: JSONObject): Boolean {
+            if (!ready) return false
+            return try {
+                synchronized(output) { output.write((msg.toString() + "\n").toByteArray(Charsets.UTF_8)); output.flush() }
+                true
+            } catch (e: Exception) { close(); false }
+        }
+
         fun close() {
             ready = false
+            tunnels.closeAll()
             try { sock.close() } catch (e: Exception) {}
             writer.shutdown()
             if (sessions.remove(this)) refreshStatus()
@@ -183,6 +196,7 @@ object LinkServer {
                 write(JSONObject().put("t", "welcome").put("phone", Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL))
                 write(JSONObject().put("t", "all").put("items", NotifStore.allJson()))
                 infoMsg()?.let { write(it) }
+                write(JSONObject().put("t", "media").put("media", PhoneMedia.state()))
                 while (true) {
                     val line = reader.readLine() ?: break
                     val m = try { JSONObject(line) } catch (e: Exception) { continue }
@@ -193,6 +207,10 @@ object LinkServer {
                             write(JSONObject().put("t", "result").put("id", m.optString("id")).put("ok", ok))
                         }
                         "dismiss" -> NotifStore.dismiss(m.optString("key"))
+                        "open" -> tunnels.open(m.optInt("id"), m.optString("host"), m.optInt("port"))
+                        "data" -> tunnels.data(m.optInt("id"), m.optString("b"))
+                        "close" -> tunnels.close(m.optInt("id"))
+                        "mediacmd" -> PhoneMedia.command(m.optString("cmd"), m)
                         "sms" -> {
                             val name = m.optString("name")
                             val why = PhoneInfo.sendSms(ctx, name, m.optString("text"))
